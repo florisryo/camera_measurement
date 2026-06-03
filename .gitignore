@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+
+# 仮想環境（PC 依存。各環境で作り直す）
+.venv/
+venv/
+env/
+
+# 撮影データ・保存物（個人情報になりうるため公開しない）
+output/
+
+# OS / エディタ
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# 一時ファイル
+_*.py
+*.tmp
