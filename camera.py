@@ -74,6 +74,38 @@ def format_exposure_time(v: float) -> str:
     return f"≈ {ms * 1000.0:.0f} µs (目安)"
 
 
+# CSI カメラ（Jetson の nvarguscamerasrc）は Linux でのみ利用可能。
+CSI_AVAILABLE = IS_LINUX
+
+
+def gstreamer_csi_pipeline(
+    sensor_id: int = 0,
+    capture_width: int = 1280,
+    capture_height: int = 720,
+    framerate: int = 30,
+    flip_method: int = 0,
+    display_width: int | None = None,
+    display_height: int | None = None,
+) -> str:
+    """Jetson CSI カメラ用の nvarguscamerasrc GStreamer パイプライン文字列を作る。
+
+    OpenCV に渡すため最終的に BGR の appsink に変換する。
+    flip_method: 0=なし, 2=180度回転 など（取り付け向きに応じて）。
+    """
+    dw = display_width or capture_width
+    dh = display_height or capture_height
+    # JetsonHacks CSI-Camera 準拠。NVMM caps に NV12 を明示し、最終 appsink は BGR。
+    return (
+        f"nvarguscamerasrc sensor-id={sensor_id} ! "
+        f"video/x-raw(memory:NVMM), width=(int){capture_width}, "
+        f"height=(int){capture_height}, format=(string)NV12, "
+        f"framerate=(fraction){framerate}/1 ! "
+        f"nvvidconv flip-method={flip_method} ! "
+        f"video/x-raw, width=(int){dw}, height=(int){dh}, format=(string)BGRx ! "
+        f"videoconvert ! video/x-raw, format=(string)BGR ! appsink drop=1 max-buffers=1"
+    )
+
+
 def _warmup(index: int) -> None:
     """MSMF で一瞬開いて解放する。DSHOW のコールドスタート失敗を回避するため。"""
     c = cv2.VideoCapture(index, cv2.CAP_MSMF)
@@ -84,13 +116,27 @@ def _warmup(index: int) -> None:
 
 
 def open_capture(
-    index: int, backend: int = DEFAULT_BACKEND, retries: int = 6
+    index: int = 0,
+    backend: int = DEFAULT_BACKEND,
+    retries: int = 6,
+    pipeline: str | None = None,
 ) -> cv2.VideoCapture | None:
-    """1 フレーム取得まで確認して開く。失敗時は MSMF ウォームアップ後にリトライ。
+    """1 フレーム取得まで確認して開く。
 
-    DSHOW は時々 "can't be used to capture by index" でコールド失敗するため、
-    数回リトライし、途中で MSMF ウォームアップを挟む。
+    pipeline 指定時は GStreamer（CSI カメラ）で開く。それ以外は index/backend で開き、
+    DSHOW のコールド失敗時は MSMF ウォームアップを挟んでリトライする。
     """
+    if pipeline is not None:
+        for _ in range(retries):
+            cap = cv2.VideoCapture(pipeline, cv2.CAP_GSTREAMER)
+            if cap.isOpened():
+                ok, _ = cap.read()
+                if ok:
+                    return cap
+            cap.release()
+            time.sleep(0.4)
+        return None
+
     warmed = False
     for attempt in range(retries):
         cap = cv2.VideoCapture(index, backend)
@@ -147,14 +193,24 @@ class CameraWorker(QThread):
     caps_detected = Signal(dict)  # {prop_key: bool} 設定が実際に効くか
     error = Signal(str)
 
-    def __init__(self, index: int = 0, backend: int = DEFAULT_BACKEND) -> None:
+    def __init__(
+        self,
+        index: int = 0,
+        backend: int = DEFAULT_BACKEND,
+        pipeline: str | None = None,
+    ) -> None:
         super().__init__()
         self.index = index
         self.backend = backend
+        self.pipeline = pipeline  # CSI(GStreamer) の場合のみ設定
         self._running = False
         self._lock = QMutex()
         self._pending: list[tuple[int, float]] = []  # (prop_id, value)
         self._read_props = False  # 次ループでプロパティを読み直すフラグ
+
+    @property
+    def is_csi(self) -> bool:
+        return self.pipeline is not None
 
     # --- 公開 API（GUI スレッドから呼ぶ） ---
 
@@ -175,11 +231,16 @@ class CameraWorker(QThread):
     # --- スレッド本体 ---
 
     def run(self) -> None:
-        cap = open_capture(self.index, self.backend)
+        cap = open_capture(self.index, self.backend, pipeline=self.pipeline)
         if cap is None:
-            self.error.emit(
-                f"カメラを開けませんでした (index={self.index}, backend={self.backend})"
-            )
+            if self.is_csi:
+                self.error.emit(
+                    "CSI カメラを開けませんでした。接続と nvarguscamerasrc 対応を確認してください。"
+                )
+            else:
+                self.error.emit(
+                    f"カメラを開けませんでした (index={self.index}, backend={self.backend})"
+                )
             return
 
         width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
@@ -240,9 +301,16 @@ class CameraWorker(QThread):
         """値系プロパティが実際に設定できるか（readback が変化するか）を判定する。
 
         露出は測定の核なので常に有効扱い。WB 色温度・ゲインのみ実機判定する。
-        判定後は元の値に戻す。
+        判定後は元の値に戻す。CSI(GStreamer) は cap.set が効かないので全て無効扱い。
         """
-        caps = {"exposure": True, "auto_exposure": True, "auto_wb": True}
+        if self.is_csi:
+            # CSI/Argus は cv2 の CAP_PROP では制御できない（パイプライン設定が必要）。
+            return {
+                "csi": True, "exposure": False, "auto_exposure": False,
+                "auto_wb": False, "wb_temperature": False, "gain": False,
+                "brightness": False,
+            }
+        caps = {"csi": False, "exposure": True, "auto_exposure": True, "auto_wb": True}
         caps["wb_temperature"] = self._is_settable(cap, cv2.CAP_PROP_WB_TEMPERATURE)
         caps["gain"] = self._is_settable(cap, cv2.CAP_PROP_GAIN)
         caps["brightness"] = self._is_settable(cap, cv2.CAP_PROP_BRIGHTNESS)

@@ -80,6 +80,15 @@ USB Web カメラの映像から、指定した縦線・横線上の **輝度（
 Linux の露出絶対値や効くプロパティは機種依存なので、実機での微調整が前提。
 ただし「効くものだけ有効化する実機プローブ（`_probe_caps`）」は OS 非依存で機能する。
 
+### CSI カメラ（Jetson の nvarguscamerasrc）
+
+Jetson の CSI ポートに挿す Raspberry Pi カメラ等は USB/UVC ではないため `cv2.VideoCapture(index)` では開けない。`camera.gstreamer_csi_pipeline()` で `nvarguscamerasrc ! ... ! appsink`（最終 BGR）の GStreamer パイプライン文字列を作り、`cv2.VideoCapture(pipeline, cv2.CAP_GSTREAMER)` で開く（`open_capture(pipeline=...)` / `CameraWorker(pipeline=...)`）。
+
+- UI の「入力ソース」で USB(V4L2) と CSI を切替（CSI 選択肢は `CSI_AVAILABLE = IS_LINUX` の時だけ表示）。CSI 時はデバイス欄が sensor-id(0/1)、バックエンド/カメラ更新は無効化。
+- **CSI/Argus は `cap.set(CAP_PROP_*)` で露出/WB を制御できない**。`_probe_caps` は CSI 時に `{"csi": True, ...全 False}` を返し、UI は露出系コントロールを一括グレーアウトする。手動露出/WB は将来 `nvarguscamerasrc` のパイプライン引数（`exposuretimerange` / `gainrange` / `wbmode` / `aelock`）で対応する想定（実機で調整）。
+- 取り付け向きに応じて `flip_method` を調整。
+- Windows では CSI 選択肢は出ない（無破壊）。
+
 ### バックエンドは DSHOW を既定にする（Windows）
 
 実機確認の結果、**MSMF は `cap.set()` が成功を返すのにプロパティが一切変化しない**（露出を固定できない）。**DSHOW では露出の手動設定が実際に効く**ため、Windows の既定バックエンドは `cv2.CAP_DSHOW` とする。

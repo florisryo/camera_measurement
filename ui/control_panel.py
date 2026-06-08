@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
 from camera import (
     BACKENDS,
     CONTROL_PROPS,
+    CSI_AVAILABLE,
     DEFAULT_BACKEND_NAME,
     EXPOSURE_AUTO_OFF,
     EXPOSURE_AUTO_ON,
@@ -37,7 +38,7 @@ class ControlPanel(QWidget):
     line_pos_changed = Signal(int, int)       # (x, y)
     width_changed = Signal(int)               # half width
     property_change = Signal(int, float)      # (prop_id, value)
-    reconnect_requested = Signal(int, int)    # (index, backend_id)
+    source_changed = Signal(dict)             # 入力ソース変更 {type, index/sensor_id, backend}
     refresh_cameras_requested = Signal()      # 利用可能カメラの再列挙
     save_requested = Signal()
     exit_requested = Signal()
@@ -56,15 +57,24 @@ class ControlPanel(QWidget):
         # --- カメラ選択 ---
         cam_box = QGroupBox("カメラ")
         cam_form = QFormLayout(cam_box)
-        # 開けた（接続中の）index のみを列挙したドロップダウン
+        # 入力ソース種別。CSI(nvarguscamerasrc) は Jetson(Linux) のみ。
+        self.source_combo = QComboBox()
+        self.source_combo.addItem("USB (V4L2/UVC)", "usb")
+        if CSI_AVAILABLE:
+            self.source_combo.addItem("CSI (nvarguscamerasrc)", "csi")
+        self.source_combo.currentIndexChanged.connect(self._on_source_type_changed)
+        # 開けた（接続中の）index のみを列挙したドロップダウン（CSI 時は sensor-id）
         self.index_combo = QComboBox()
         self.index_combo.currentIndexChanged.connect(self._on_index_combo_changed)
         self.backend_combo = QComboBox()
         for name in BACKENDS:
             self.backend_combo.addItem(name, BACKENDS[name])
         self.backend_combo.setCurrentText(DEFAULT_BACKEND_NAME)
+        self.backend_combo.currentIndexChanged.connect(self._on_index_combo_changed)
         self.refresh_btn = QPushButton("カメラ更新")
         self.refresh_btn.clicked.connect(self.refresh_cameras_requested.emit)
+        if CSI_AVAILABLE:
+            cam_form.addRow("入力ソース", self.source_combo)
         cam_form.addRow("デバイス", self.index_combo)
         cam_form.addRow("バックエンド", self.backend_combo)
         cam_form.addRow(self.refresh_btn)
@@ -179,6 +189,14 @@ class ControlPanel(QWidget):
 
     def apply_capabilities(self, caps: dict) -> None:
         """実機プローブ結果で、設定が効かないプロパティをグレーアウトする。"""
+        if caps.get("csi"):
+            # CSI/Argus は cv2 の CAP_PROP では制御不可。露出系を一括で無効化。
+            note = "CSIカメラの露出/WBは nvarguscamerasrc のパイプライン設定で行う（実機で調整）"
+            for w in (self.exposure_spin, self.wb_spin, self.gain_spin,
+                      self.auto_exp_check, self.auto_wb_check):
+                w.setEnabled(False)
+                w.setToolTip(note)
+            return
         self._set_supported(self.wb_spin, caps.get("wb_temperature", True))
         self._set_supported(self.gain_spin, caps.get("gain", True))
         if not caps.get("wb_temperature", True):
@@ -190,6 +208,7 @@ class ControlPanel(QWidget):
             "line_x": x,
             "line_y": y,
             "half_width": self.width_spin.value(),
+            "source": self.source_combo.currentData(),
             "device_index": self.current_index(),
             "backend": self.backend_combo.currentText(),
             "auto_exposure": self.auto_exp_check.isChecked(),
@@ -229,6 +248,16 @@ class ControlPanel(QWidget):
         data = self.index_combo.currentData()
         return int(data) if data is not None else 0
 
+    def current_source(self) -> dict:
+        """現在の入力ソース記述子を返す（USB か CSI か）。"""
+        if self.source_combo.currentData() == "csi":
+            return {"type": "csi", "sensor_id": self.current_index()}
+        return {
+            "type": "usb",
+            "index": self.current_index(),
+            "backend": self.backend_combo.currentData(),
+        }
+
     def set_available_cameras(self, indices: list[int], select: int | None = None) -> None:
         """利用可能な index でドロップダウンを更新する。"""
         self._updating = True
@@ -241,12 +270,29 @@ class ControlPanel(QWidget):
             self.index_combo.setCurrentIndex(indices.index(select))
         self._updating = False
 
+    def _on_source_type_changed(self) -> None:
+        """USB / CSI 切替時に UI を組み替えて再接続を要求する。"""
+        is_csi = self.source_combo.currentData() == "csi"
+        self._updating = True
+        self.index_combo.clear()
+        if is_csi:
+            # CSI は sensor-id（0/1）を選ぶ。バックエンド/列挙は USB 用なので無効化。
+            self.index_combo.addItem("CSI sensor 0", 0)
+            self.index_combo.addItem("CSI sensor 1", 1)
+        self.backend_combo.setEnabled(not is_csi)
+        self.refresh_btn.setEnabled(not is_csi)
+        self._updating = False
+        if is_csi:
+            self.source_changed.emit(self.current_source())
+        else:
+            # USB に戻したら MainWindow 側で再列挙してもらう
+            self.refresh_cameras_requested.emit()
+
     def _on_index_combo_changed(self) -> None:
         if self._updating:
             return
-        data = self.index_combo.currentData()
-        if data is not None:
-            self.reconnect_requested.emit(int(data), self.backend_combo.currentData())
+        if self.index_combo.currentData() is not None:
+            self.source_changed.emit(self.current_source())
 
     def _on_auto_exposure(self, checked: bool) -> None:
         self.exposure_spin.setEnabled(not checked)

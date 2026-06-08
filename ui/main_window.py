@@ -12,7 +12,12 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from camera import DEFAULT_BACKEND, CameraWorker, list_cameras
+from camera import (
+    DEFAULT_BACKEND,
+    CameraWorker,
+    gstreamer_csi_pipeline,
+    list_cameras,
+)
 from profiles import horizontal_profile, vertical_profile
 from saver import save_capture
 from ui.control_panel import ControlPanel
@@ -53,7 +58,7 @@ class MainWindow(QMainWindow):
         self.control_panel.line_pos_changed.connect(self._on_lines_moved_from_control)
         self.control_panel.width_changed.connect(self._on_width_changed)
         self.control_panel.property_change.connect(self._on_property_change)
-        self.control_panel.reconnect_requested.connect(self._reconnect)
+        self.control_panel.source_changed.connect(self._on_source_changed)
         self.control_panel.refresh_cameras_requested.connect(self._refresh_cameras)
         self.control_panel.save_requested.connect(self._on_save)
         self.control_panel.exit_requested.connect(self.close)
@@ -73,10 +78,13 @@ class MainWindow(QMainWindow):
 
     # --- カメラスレッド管理 ---
 
-    def _start_worker(self, index: int, backend: int) -> None:
+    def _start_worker(
+        self, index: int, backend: int, pipeline: str | None = None
+    ) -> None:
         self._backend = backend
         self._props_applied = False
-        self.worker = CameraWorker(index, backend)
+        self._lines_initialized = False
+        self.worker = CameraWorker(index, backend, pipeline=pipeline)
         self.worker.frame_ready.connect(self._on_frame)
         self.worker.opened.connect(self._on_opened)
         self.worker.props_updated.connect(self._on_props_updated)
@@ -89,9 +97,14 @@ class MainWindow(QMainWindow):
             self.worker.stop()
             self.worker = None
 
-    def _reconnect(self, index: int, backend: int) -> None:
+    def _on_source_changed(self, desc: dict) -> None:
+        """入力ソース（USB / CSI）の変更要求を処理する。"""
         self._stop_worker()
-        self._start_worker(index, backend)
+        if desc.get("type") == "csi":
+            pipeline = gstreamer_csi_pipeline(sensor_id=int(desc.get("sensor_id", 0)))
+            self._start_worker(0, self._backend, pipeline=pipeline)
+        else:
+            self._start_worker(int(desc["index"]), int(desc["backend"]))
 
     def _refresh_cameras(self) -> None:
         """利用可能カメラを再列挙してドロップダウンを更新する。"""
