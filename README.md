@@ -1,7 +1,7 @@
 # 輝度断面測定アプリ（USB カメラ）
 
 USB Web カメラの映像から、指定した縦線・横線上の **輝度（R, G, B）プロファイル**を
-リアルタイムに表示・保存する Windows 向けデスクトップアプリです。
+リアルタイムに表示・保存するデスクトップアプリです（Windows / Linux・Jetson 対応）。
 
 ## 機能
 
@@ -14,36 +14,62 @@ USB Web カメラの映像から、指定した縦線・横線上の **輝度（
 
 ## 必要環境
 
-- Windows 10 / 11
+- Windows 10 / 11、または Linux（Jetson Orin Nano / JetPack 6 等）
 - Python 3.10 以上
 - USB カメラ
 
+> バックエンドは OS で自動切替：Windows は DSHOW、Linux は V4L2。露出値の意味も
+> OS で異なる（Windows=log2秒、Linux/V4L2=絶対値）ため UI が自動で追従します。
+
 ## セットアップと起動
 
-### かんたん（Windows）
+仮想環境（venv）を自分で作成して実行する構成です。初回のみセットアップ、
+2 回目以降は venv を有効化して `python main.py` だけで起動できます。
 
-`run.bat` をダブルクリックしてください。初回のみ自動で仮想環境の作成と
-依存パッケージのインストールを行い、以降は即起動します。
-
-### 手動
+### Windows
 
 ```powershell
+# 初回のみ（仮想環境の作成と依存インストール）
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\python.exe main.py
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+
+# 起動（2 回目以降は Activate して main.py だけでOK）
+python main.py
 ```
 
-オプション:
+> PowerShell でスクリプト実行が許可されていない場合は、`Activate.ps1` の代わりに
+> `.\.venv\Scripts\python.exe main.py` のように venv の python を直接呼んでもよい。
 
-```powershell
+### Linux / Jetson Orin Nano
+
+```bash
+# 初回のみ。Jetson は JetPack 同梱の OpenCV（GStreamer/CUDA 対応）を再利用するため
+# --system-site-packages を付け、opencv-python は入れない。
+python3 -m venv --system-site-packages .venv
+source .venv/bin/activate
+pip install PySide6 pyqtgraph numpy
+
+# 起動
+python main.py
+```
+
+> 素の Linux PC（システムに cv2 が無い）場合は、上記に加えて
+> `pip install opencv-python` を実行する。
+
+### 起動オプション
+
+```bash
 python main.py --index 0 --backend DSHOW   # デバイス番号・バックエンド指定
+# backend は Windows: DSHOW/MSMF/ANY、Linux: V4L2/ANY
 ```
 
 ## 使い方のポイント
 
 - **正確な輝度測定には自動露出・自動ホワイトバランスを OFF にして固定**してください。
   自動補正が ON のままだと、測定対象ではなくカメラ側の補正で輝度が変動します。
-- 露出値は UVC の仕様上 **log2(秒) の整数刻み**のみ有効です（UI に露光時間を併記）。
+- 露出値の意味は OS で異なります（Windows=log2秒の整数刻み、Linux/V4L2=絶対値）。
+  UI に露光時間の目安を併記し、刻み・範囲も OS に応じて自動で切り替わります。
 - 対応していないプロパティ（機種により WB 色温度・ゲイン等）は自動でグレーアウトします。
 
 ## 技術スタック

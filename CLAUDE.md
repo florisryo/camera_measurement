@@ -64,9 +64,25 @@ USB Web カメラの映像から、指定した縦線・横線上の **輝度（
 - OpenCV の `cap.set(cv2.CAP_PROP_*)` を用いる。
 - カメラ機種によりサポートされるプロパティが異なるため、設定の成否を確認し、非対応プロパティは UI 上で無効化/警告する。
 
-### バックエンドは DSHOW を既定にする（重要）
+### バックエンドと露出セマンティクスは OS で切り替える（重要）
 
-実機確認の結果、**MSMF は `cap.set()` が成功を返すのにプロパティが一切変化しない**（露出を固定できない）。**DSHOW では露出の手動設定が実際に効く**ため、既定バックエンドは `cv2.CAP_DSHOW` とする。
+`camera.py` 冒頭で `sys.platform` を見て分岐する（`IS_WINDOWS` / `IS_LINUX`）。
+
+| | Windows | Linux (Jetson 等) |
+| --- | --- | --- |
+| 既定バックエンド | `CAP_DSHOW` | `CAP_V4L2` |
+| 露出値の意味 | log2(秒)。整数刻み | 絶対値（概ね 100µs 単位） |
+| AUTO_EXPOSURE | 0.75=auto / 0.25=manual | 3=auto / 1=manual（V4L2 列挙） |
+| 露出範囲(UI) | -15〜0 | 1〜10000（機種依存・広め） |
+
+これらは `BACKENDS / DEFAULT_BACKEND / EXPOSURE_* / format_exposure_time` として
+`camera.py` に集約し、`ControlPanel` がそれを参照する（UI 側に OS 分岐を散らさない）。
+Linux の露出絶対値や効くプロパティは機種依存なので、実機での微調整が前提。
+ただし「効くものだけ有効化する実機プローブ（`_probe_caps`）」は OS 非依存で機能する。
+
+### バックエンドは DSHOW を既定にする（Windows）
+
+実機確認の結果、**MSMF は `cap.set()` が成功を返すのにプロパティが一切変化しない**（露出を固定できない）。**DSHOW では露出の手動設定が実際に効く**ため、Windows の既定バックエンドは `cv2.CAP_DSHOW` とする。
 
 検証に使った実機カメラのプロパティ対応状況（DSHOW）:
 

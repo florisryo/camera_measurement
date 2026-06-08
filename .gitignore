@@ -12,9 +12,10 @@ env/
 # 撮影データ・保存物（個人情報になりうるため公開しない）
 output/
 
-# OS / エディタ
+# OS / エディタ / ツール設定
 .vscode/
 .idea/
+.claude/
 Thumbs.db
 desktop.ini
 .DS_Store

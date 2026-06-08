@@ -21,7 +21,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from camera import BACKENDS, CONTROL_PROPS
+from camera import (
+    BACKENDS,
+    CONTROL_PROPS,
+    DEFAULT_BACKEND_NAME,
+    EXPOSURE_AUTO_OFF,
+    EXPOSURE_AUTO_ON,
+    EXPOSURE_RANGE,
+    EXPOSURE_STEP,
+    format_exposure_time,
+)
 
 
 class ControlPanel(QWidget):
@@ -53,7 +62,7 @@ class ControlPanel(QWidget):
         self.backend_combo = QComboBox()
         for name in BACKENDS:
             self.backend_combo.addItem(name, BACKENDS[name])
-        self.backend_combo.setCurrentText("DSHOW")
+        self.backend_combo.setCurrentText(DEFAULT_BACKEND_NAME)
         self.refresh_btn = QPushButton("カメラ更新")
         self.refresh_btn.clicked.connect(self.refresh_cameras_requested.emit)
         cam_form.addRow("デバイス", self.index_combo)
@@ -85,10 +94,10 @@ class ControlPanel(QWidget):
         self.auto_exp_check = QCheckBox("自動露出")
         self.auto_exp_check.toggled.connect(self._on_auto_exposure)
         self.exposure_spin = QDoubleSpinBox()
-        # 露出値は UVC では log2(秒) の整数刻みのみ有効。1 刻みにする。
+        # 露出値の刻み・範囲は OS（DSHOW/V4L2）で意味が異なる。camera 側の定義に従う。
         self.exposure_spin.setDecimals(0)
-        self.exposure_spin.setRange(-15, 0)
-        self.exposure_spin.setSingleStep(1)
+        self.exposure_spin.setRange(*EXPOSURE_RANGE)
+        self.exposure_spin.setSingleStep(EXPOSURE_STEP)
         self.exposure_spin.valueChanged.connect(self._on_exposure_changed)
         # 露光時間の併記ラベル
         self.exposure_time_label = QLabel("")
@@ -209,17 +218,7 @@ class ControlPanel(QWidget):
         self.property_change.emit(CONTROL_PROPS["exposure"], value)
 
     def _update_exposure_time_label(self) -> None:
-        self.exposure_time_label.setText(self._fmt_exposure_time(self.exposure_spin.value()))
-
-    @staticmethod
-    def _fmt_exposure_time(v: float) -> str:
-        """露出値 v（log2 秒）を露光時間の文字列にする。例: -4 -> ≈ 1/16 s (62.5 ms)。"""
-        t = 2.0 ** v  # 秒
-        if t >= 1.0:
-            return f"≈ {t:.2f} s"
-        ms = t * 1000.0
-        denom = round(1.0 / t)
-        return f"≈ 1/{denom} s ({ms:.1f} ms)"
+        self.exposure_time_label.setText(format_exposure_time(self.exposure_spin.value()))
 
     def _emit_line_pos(self) -> None:
         if self._updating:
@@ -253,9 +252,10 @@ class ControlPanel(QWidget):
         self.exposure_spin.setEnabled(not checked)
         if self._updating:
             return
-        # 0.75=auto, 0.25=manual（DSHOW/UVC の慣例）
+        # 自動露出 ON/OFF の値は OS で異なる（DSHOW: 0.75/0.25, V4L2: 3/1）
         self.property_change.emit(
-            CONTROL_PROPS["auto_exposure"], 0.75 if checked else 0.25
+            CONTROL_PROPS["auto_exposure"],
+            EXPOSURE_AUTO_ON if checked else EXPOSURE_AUTO_OFF,
         )
         # 手動に切り替えた時は現在の露出値を即時反映させる
         if not checked:

@@ -3,11 +3,16 @@
 GUI スレッドをブロックしないよう、QThread でフレームを取得し RGB に変換して
 シグナルで GUI に渡す。露出 / ホワイトバランス / ゲインの手動制御に対応する。
 
-Windows では CAP_MSMF バックエンドを既定とする（実機確認済み）。
+OS で利用するバックエンドと露出セマンティクスが異なる:
+- Windows: CAP_DSHOW を既定（MSMF は set() が効かない機種があるため）。
+  露出値は log2(秒)。AUTO_EXPOSURE は 0.75=auto / 0.25=manual。
+- Linux (Jetson 等): CAP_V4L2 を既定。露出値は絶対値（概ね 100µs 単位）。
+  AUTO_EXPOSURE は 3=auto / 1=manual（V4L2 列挙値）。
 """
 
 from __future__ import annotations
 
+import sys
 import time
 
 import cv2
@@ -21,15 +26,52 @@ except Exception:  # noqa: BLE001 - 古い OpenCV では未提供
     pass
 
 
-# Windows 向けバックエンド候補（表示名 -> OpenCV ID）
-# DSHOW を既定にする。MSMF は set() が効かない（露出が固定できない）機種があるため。
-BACKENDS: dict[str, int] = {
-    "DSHOW": cv2.CAP_DSHOW,
-    "MSMF": cv2.CAP_MSMF,
-    "ANY": cv2.CAP_ANY,
-}
+IS_WINDOWS = sys.platform.startswith("win")
+IS_LINUX = sys.platform.startswith("linux")
 
-DEFAULT_BACKEND = cv2.CAP_DSHOW
+
+# バックエンド候補（表示名 -> OpenCV ID）と露出セマンティクスを OS で切り替える。
+if IS_WINDOWS:
+    BACKENDS: dict[str, int] = {
+        "DSHOW": cv2.CAP_DSHOW,
+        "MSMF": cv2.CAP_MSMF,
+        "ANY": cv2.CAP_ANY,
+    }
+    DEFAULT_BACKEND = cv2.CAP_DSHOW
+    # DSHOW: EXPOSURE は log2(秒)。整数刻みのみ有効。
+    EXPOSURE_AUTO_ON = 0.75
+    EXPOSURE_AUTO_OFF = 0.25
+    EXPOSURE_RANGE = (-15, 0)
+    EXPOSURE_STEP = 1
+else:
+    # Linux / Jetson 等。GSTREAMER は index 直接 open に不向きなので候補から外す。
+    BACKENDS = {
+        "V4L2": cv2.CAP_V4L2,
+        "ANY": cv2.CAP_ANY,
+    }
+    DEFAULT_BACKEND = cv2.CAP_V4L2
+    # V4L2: exposure_absolute は概ね 100µs 単位。範囲・桁は機種依存（広めに取る）。
+    EXPOSURE_AUTO_ON = 3.0   # V4L2_EXPOSURE_APERTURE_PRIORITY
+    EXPOSURE_AUTO_OFF = 1.0  # V4L2_EXPOSURE_MANUAL
+    EXPOSURE_RANGE = (1, 10000)
+    EXPOSURE_STEP = 1
+
+DEFAULT_BACKEND_NAME = next(k for k, v in BACKENDS.items() if v == DEFAULT_BACKEND)
+
+
+def format_exposure_time(v: float) -> str:
+    """露出値を露光時間の文字列にする（OS でスケールが異なる）。"""
+    if IS_WINDOWS:
+        # log2(秒)。例: -4 -> 1/16 s
+        t = 2.0 ** v
+        if t >= 1.0:
+            return f"≈ {t:.2f} s"
+        return f"≈ 1/{round(1.0 / t)} s ({t * 1000.0:.1f} ms)"
+    # V4L2: 概ね 100µs 単位（機種依存。目安として併記）
+    ms = v * 0.1  # 100us = 0.1ms
+    if ms >= 1.0:
+        return f"≈ {ms:.1f} ms (目安)"
+    return f"≈ {ms * 1000.0:.0f} µs (目安)"
 
 
 def _warmup(index: int) -> None:

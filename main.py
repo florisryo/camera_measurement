@@ -12,7 +12,7 @@ import sys
 import pyqtgraph as pg
 from PySide6.QtWidgets import QApplication
 
-from camera import BACKENDS
+from camera import BACKENDS, DEFAULT_BACKEND_NAME
 from ui.main_window import MainWindow
 
 
@@ -22,7 +22,7 @@ def main() -> int:
     parser.add_argument(
         "--backend",
         choices=list(BACKENDS),
-        default="DSHOW",
+        default=DEFAULT_BACKEND_NAME,
         help="OpenCV バックエンド",
     )
     args = parser.parse_args()
